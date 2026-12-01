@@ -35,6 +35,9 @@ function ListingsPage() {
         const data = await fetchProperties({
           ...params,
           limit: PAGE_SIZE,
+          // The API pages by row offset, so page 1 starts at 0 and page n starts
+          // at (n - 1) * 20. Sending the page number instead would return page 1
+          // for every request after the first.
           offset: (currentPage - 1) * PAGE_SIZE,
           ...(sort.sortBy ? { sortBy: sort.sortBy, sortOrder: sort.sortOrder } : {}),
         });
@@ -100,7 +103,12 @@ function ListingsPage() {
     window.scrollTo(0, 0);
   }
 
+  // totalPages is what Pagination needs to draw the bounded page list, and is
+  // clamped to 1 so an empty result set renders one page rather than zero.
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // The "Showing 41-60 of 55,212" label is derived from the same offset math:
+  // the first row on the page is the offset plus one, and the last is that plus
+  // however many rows actually came back (the final page is usually short).
   const firstShown = (currentPage - 1) * PAGE_SIZE + 1;
   const lastShown = firstShown + properties.length - 1;
 
