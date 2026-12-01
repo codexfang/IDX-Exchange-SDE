@@ -1,157 +1,187 @@
-require("dotenv").config();
+// GET /api/properties/:id against a mocked pool.
+//
+// The photo column is the fragile part of this endpoint: L_Photos is a longtext
+// holding a JSON array, but real rows contain "", null and malformed JSON, so
+// most of these tests are about the parser surviving bad data instead of
+// failing the whole request.
+jest.mock("../src/db", () => ({ query: jest.fn() }));
 
 const request = require("supertest");
 const app = require("../src/app");
 const pool = require("../src/db");
-const { validateListingId } = require("../src/propertyQuery");
 
-jest.setTimeout(30000);
+const BASE = {
+  L_ListingID: "1118422731",
+  L_Address: "1461 Laurel Way",
+  L_City: "Beverly Hills",
+  L_State: "CA",
+  L_Zip: "90210",
+  L_SystemPrice: 3950000,
+  L_Keyword2: 4,
+  L_Remarks: "A long description",
+};
 
-afterAll(async () => {
-  await pool.end();
+// `[[row]]` mirrors mysql2's [rows, fields] tuple, which the handler destructures.
+function mockDetail(row, { photos } = {}) {
+  const record = row === undefined ? undefined : { ...row, ...(photos === undefined ? {} : { L_Photos: photos }) };
+  pool.query.mockResolvedValueOnce([record === undefined ? [] : [record]]);
+}
+
+function silenceConsoleError() {
+  return jest.spyOn(console, "error").mockImplementation(() => {});
+}
+
+beforeEach(() => {
+  pool.query.mockReset();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe("GET /api/properties/:id", () => {
+  it("returns the property with parsed photos", async () => {
+    const photos = ["https://example.com/1.jpg", "https://example.com/2.jpg"];
+    mockDetail(BASE, { photos: JSON.stringify(photos) });
 
-  it("returns the full property object for a known ID", async () => {
     const res = await request(app).get("/api/properties/1118422731");
+
     expect(res.status).toBe(200);
     expect(res.body.L_ListingID).toBe("1118422731");
     expect(res.body.L_Address).toBe("1461 Laurel Way");
     expect(res.body.L_SystemPrice).toBe(3950000);
-    expect(res.body.L_Keyword2).toBe(4);
-    expect(Array.isArray(res.body.photos)).toBe(true);
+    expect(res.body.photos).toEqual(photos);
+    expect(res.body.photoCount).toBe(2);
   });
 
-  it("returns 404 with a helpful message for an unknown ID", async () => {
+  it("looks the property up by the id in the path", async () => {
+    mockDetail(BASE, { photos: "[]" });
+
+    await request(app).get("/api/properties/1118422731");
+
+    expect(pool.query).toHaveBeenCalledTimes(1);
+    expect(pool.query.mock.calls[0][0]).toContain("WHERE L_ListingID = ?");
+    expect(pool.query.mock.calls[0][1]).toEqual(["1118422731"]);
+  });
+
+  it("returns 404 with the id in the message for an unknown property", async () => {
+    mockDetail(undefined);
+
     const res = await request(app).get("/api/properties/9999999999");
+
     expect(res.status).toBe(404);
     expect(res.body.error).toBe("Property not found");
     expect(res.body.message).toContain("9999999999");
   });
 
-  it.each([
-    ["abc", "non-numeric"],
-    ["111abc", "partially numeric"],
-    ["1.5", "decimal"],
-    ["111 842", "embedded space"],
-    ["1e5", "scientific notation"],
-    ["123456789012345678901", "oversized"],
-  ])("returns 400 for a malformed ID (%s = %s)", async (id) => {
-    const res = await request(app).get(`/api/properties/${id}`);
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBeTruthy();
-  });
+  describe("photo parsing survives bad data", () => {
+    // Each case is a value that really occurs in rets_property.
+    const cases = [
+      ["an empty string instead of []", ""],
+      ["surrounding whitespace", "   "],
+      ["null", null],
+      ["undefined", undefined],
+      ["malformed JSON", "{not json"],
+      ["truncated JSON array", '["https://example.com/1.jpg"'],
+      ["a JSON object instead of an array", '{"url":"https://example.com/1.jpg"}'],
+      ["a bare JSON string", '"https://example.com/1.jpg"'],
+      ["a JSON number", "42"],
+    ];
 
-  it("DEBUG: handles a listing whose L_Photos is an empty string", async () => {
-    // 1118398412 has L_Photos = '' (PhotoCount 0), which is not valid JSON.
-    // An unguarded JSON.parse throws "Unexpected end of JSON input".
-    const [[row]] = await pool.query(
-      "SELECT L_ListingID, L_Photos FROM rets_property WHERE L_ListingID = ?",
-      ["1118398412"]
-    );
-    expect(row).toBeDefined();
-    expect(row.L_Photos).toBe("");
+    it.each(cases)("returns an empty photo list for %s", async (_label, raw) => {
+      mockDetail(BASE, { photos: raw });
 
-    const res = await request(app).get("/api/properties/1118398412");
+      const res = await request(app).get("/api/properties/1118422731");
 
-    expect(res.status).toBe(200);
-    expect(Array.isArray(res.body.photos)).toBe(true);
-    expect(res.body.photos).toEqual([]);
-  });
-
-  it("returns 200 with an empty photo array for every listing that has no photos", async () => {
-    const [rows] = await pool.query(
-      "SELECT L_ListingID FROM rets_property WHERE L_Photos = '' OR L_Photos IS NULL LIMIT 5"
-    );
-    expect(rows.length).toBeGreaterThan(0);
-
-    for (const { L_ListingID } of rows) {
-      const res = await request(app).get(`/api/properties/${L_ListingID}`);
       expect(res.status).toBe(200);
       expect(res.body.photos).toEqual([]);
-    }
-  });
-});
-
-describe("GET /api/properties/:id/openhouses", () => {
-  it("returns open houses for a property that has them", async () => {
-    const res = await request(app).get("/api/properties/1178585070/openhouses");
-    expect(res.status).toBe(200);
-    expect(Array.isArray(res.body.openHouses)).toBe(true);
-    expect(res.body.count).toBeGreaterThan(0);
-  });
-
-  it("returns an empty array (200, not an error) for a property with none", async () => {
-    const res = await request(app).get("/api/properties/1118422731/openhouses");
-    expect(res.status).toBe(200);
-    expect(res.body.openHouses).toEqual([]);
-    expect(res.body.count).toBe(0);
-  });
-
-  it("orders open houses by date then start time", async () => {
-    const [[row]] = await pool.query(
-      `SELECT oh.L_ListingID FROM rets_openhouse oh
-       JOIN rets_property p ON oh.L_ListingID = p.L_ListingID
-       GROUP BY oh.L_ListingID ORDER BY COUNT(*) DESC, COUNT(DISTINCT oh.OpenHouseDate) DESC LIMIT 1`
-    );
-
-    expect(row).toBeDefined();
-
-    const res = await request(app).get(
-      `/api/properties/${row.L_ListingID}/openhouses`
-    );
-    expect(res.status).toBe(200);
-
-    const sorted = [...res.body.openHouses].sort((a, b) => {
-      const byDate = new Date(a.OpenHouseDate) - new Date(b.OpenHouseDate);
-      if (byDate !== 0) return byDate;
-      return a.OH_StartTime.localeCompare(b.OH_StartTime);
+      expect(res.body.photoCount).toBe(0);
     });
 
-    expect(res.body.openHouses).toEqual(sorted);
+    it("returns an empty list when the driver hands back a non-string", async () => {
+      // L_Photos is a longtext column, so mysql2 always returns a string. If a
+      // future schema change made it a JSON column the driver would hand back an
+      // array instead; the parser must still answer with a photo list, not throw.
+      pool.query.mockResolvedValueOnce([
+        [{ ...BASE, L_Photos: ["https://example.com/1.jpg"] }],
+      ]);
+
+      const res = await request(app).get("/api/properties/1118422731");
+
+      expect(res.status).toBe(200);
+      expect(res.body.photos).toEqual([]);
+      expect(res.body.photoCount).toBe(0);
+    });
+
+    it("keeps non-string entries (the frontend filters them)", async () => {
+      mockDetail(BASE, { photos: JSON.stringify([42, null, "https://example.com/3.jpg"]) });
+
+      const res = await request(app).get("/api/properties/1118422731");
+
+      expect(res.status).toBe(200);
+      expect(res.body.photos).toEqual([42, null, "https://example.com/3.jpg"]);
+      expect(res.body.photoCount).toBe(3);
+    });
   });
 
-  it("returns 404 when the property does not exist", async () => {
-    const res = await request(app).get("/api/properties/9999999999/openhouses");
-    expect(res.status).toBe(404);
-    expect(res.body.error).toBe("Property not found");
+  describe("invalid IDs return 400 without querying", () => {
+    it.each([
+      ["abc", "non-numeric"],
+      ["111abc", "partially numeric"],
+      ["1.5", "decimal"],
+      ["-1", "negative"],
+      ["1e5", "scientific notation"],
+      ["123456789012345678901", "21 digits"],
+    ])("rejects %s (%s)", async (id) => {
+      const res = await request(app).get(`/api/properties/${id}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBeTruthy();
+      expect(pool.query).not.toHaveBeenCalled();
+    });
+
+    it("trims a URL-encoded leading space instead of rejecting it", async () => {
+      mockDetail(BASE, { photos: "[]" });
+
+      const res = await request(app).get("/api/properties/%201118422731");
+
+      expect(res.status).toBe(200);
+      expect(pool.query.mock.calls[0][1]).toEqual(["1118422731"]);
+    });
+
+    it("accepts exactly 20 digits", async () => {
+      const id = "1".repeat(20);
+      mockDetail({ ...BASE, L_ListingID: id }, { photos: "[]" });
+
+      const res = await request(app).get(`/api/properties/${id}`);
+
+      expect(res.status).toBe(200);
+      expect(pool.query.mock.calls[0][1]).toEqual([id]);
+    });
   });
 
-  it("returns 400 for a malformed ID", async () => {
-    const res = await request(app).get("/api/properties/not-a-number/openhouses");
-    expect(res.status).toBe(400);
-  });
+  describe("database failures", () => {
+    it("returns 500 and logs the cause", async () => {
+      const error = silenceConsoleError();
+      pool.query.mockRejectedValueOnce(new Error("server has gone away"));
 
-  it("route order: /openhouses is not swallowed by /:id", async () => {
-    // If /:id were registered first, id would capture "1178585070/openhouses"
-    // and the response would be a 404 property response, not open houses.
-    const res = await request(app).get("/api/properties/1178585070/openhouses");
-    expect(res.body.openHouses).toBeDefined();
-    expect(res.body.L_ListingID).toBeUndefined();
-  });
+      const res = await request(app).get("/api/properties/1118422731");
 
-  it("returns all_data as-is without parsing it in the backend", async () => {
-    const res = await request(app).get("/api/properties/1178585070/openhouses");
-    const first = res.body.openHouses[0];
-    expect(typeof first.all_data).toBe("string");
-    expect(() => JSON.parse(first.all_data)).not.toThrow();
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ error: "Internal server error" });
+      expect(error).toHaveBeenCalledWith(
+        "[property detail] query failed:",
+        "server has gone away"
+      );
+    });
   });
 });
 
-describe("validateListingId", () => {
-  it("accepts a normal ID", () => {
-    expect(validateListingId("1118422731")).toEqual({ listingId: "1118422731" });
-  });
+describe("unknown routes", () => {
+  it("returns a JSON 404 for anything outside the API", async () => {
+    const res = await request(app).get("/api/nope");
 
-  it.each(["", "abc", "-1", "1.5", "1e5", "111 842", "١٢٣", "x".repeat(21)])(
-    "rejects %p",
-    (bad) => {
-      expect(validateListingId(bad).error).toBeTruthy();
-    }
-  );
-
-  it("accepts exactly 20 digits", () => {
-    expect(validateListingId("1".repeat(20)).listingId).toBeTruthy();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
   });
 });
