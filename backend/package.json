@@ -12,8 +12,10 @@
   },
   "scripts": {
     "dev": "nodemon src/server.js",
-    "test": "jest --runInBand",
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "test": "jest --runInBand --config jest.config.js",
+    "test:coverage": "jest --runInBand --coverage --config jest.config.js",
+    "test:integration": "jest --runInBand --config jest.integration.config.js"
   },
   "name": "backend",
   "version": "1.0.0",

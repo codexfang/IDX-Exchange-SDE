@@ -1,4 +1,9 @@
-import { ApiError, fetchProperties } from "./client";
+import {
+  ApiError,
+  fetchOpenHouses,
+  fetchProperties,
+  fetchPropertyDetail,
+} from "./client";
 
 describe("api client", () => {
   const originalFetch = global.fetch;
@@ -98,6 +103,46 @@ describe("api client", () => {
 
     await expect(fetchProperties()).rejects.toThrow(
       /express server running on port 5000/i
+    );
+  });
+
+  it("requests the detail endpoint for a listing id", async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ L_ListingID: "1118422731" }),
+    });
+
+    await fetchPropertyDetail("1118422731");
+
+    const [url] = global.fetch.mock.calls[0];
+    expect(url).toContain("/api/properties/1118422731");
+  });
+
+  it("requests the open houses endpoint for a listing id", async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ count: 0, openHouses: [] }),
+    });
+
+    await fetchOpenHouses("1118422731");
+
+    const [url] = global.fetch.mock.calls[0];
+    expect(url).toContain("/api/properties/1118422731/openhouses");
+  });
+
+  it("falls back to a status message when the error body is not JSON", async () => {
+    // A proxy or crash can return HTML instead of JSON; the client must still
+    // raise a readable error rather than a SyntaxError from JSON.parse.
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () => "<html>Unauthorized</html>",
+    });
+
+    await expect(fetchProperties()).rejects.toThrow(
+      "Request failed with status 401"
     );
   });
 });
