@@ -38,6 +38,10 @@ router.get("/", async (req, res) => {
   const orderBy = buildOrderBy(clean);
 
   try {
+    // Two round trips on purpose. The page only needs `limit` rows, but the UI
+    // also shows "of 55,212", so the filtered total has to be counted with the
+    // same WHERE clause the page uses. Both queries receive the same `values`
+    // array, which is what keeps the total consistent with the rows returned.
     const countSql = `SELECT COUNT(*) AS total FROM rets_property ${where}`;
     const [[countRow]] = await pool.query(countSql, values);
 
@@ -48,6 +52,8 @@ router.get("/", async (req, res) => {
       ${orderBy}
       LIMIT ? OFFSET ?
     `;
+    // offset is a row count, not a page number: page 3 at 20 per page is
+    // offset 40. The frontend does that arithmetic; the API only speaks offsets.
     const [rows] = await pool.query(dataSql, [...values, clean.limit, clean.offset]);
 
     res.json({

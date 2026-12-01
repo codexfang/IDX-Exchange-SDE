@@ -1,7 +1,13 @@
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useParams,
+} from "react-router-dom";
 import PropertyCard from "./PropertyCard";
 import {
   FAVORITES_STORAGE_KEY,
@@ -40,6 +46,36 @@ describe("PropertyCard", () => {
     expect(
       screen.getByRole("link", { name: /view details for 1461 Laurel Way/i })
     ).toHaveAttribute("href", "/property/1118422731");
+  });
+
+  it("navigates to the detail page when the card is clicked", async () => {
+    function DetailProbe() {
+      const { id } = useParams();
+      return <h1>Detail for {id}</h1>;
+    }
+
+    render(
+      <MemoryRouter
+        initialEntries={["/"]}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <Routes>
+          <Route path="/" element={<PropertyCard property={baseProperty} />} />
+          <Route path="/property/:id" element={<DetailProbe />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await userEvent.click(
+      screen.getByRole("link", { name: /view details for 1461 Laurel Way/i })
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Detail for 1118422731" })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /view details for 1461 Laurel Way/i })
+    ).not.toBeInTheDocument();
   });
 
   it("renders the price, address and location", () => {
